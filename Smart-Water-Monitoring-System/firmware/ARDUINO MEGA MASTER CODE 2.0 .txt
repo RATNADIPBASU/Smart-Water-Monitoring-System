@@ -1,0 +1,122 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <SPI.h>
+#include <SD.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+// Pins
+#define PH_PIN A0
+#define TURB_PIN A1
+#define ONE_WIRE_BUS 2 
+#define UV_RELAY 7
+#define SD_CS 53
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+bool waterIsDirty = false;
+float currentTemp = 0;
+
+void tcaselect(uint8_t i) {
+  if (i > 7) return;
+  Wire.beginTransmission(0x70);
+  Wire.write(1 << i);
+  Wire.endTransmission();
+}
+
+void setup() {
+  Serial.begin(115200);   // Debugging
+  Serial1.begin(9600);    // To ESP32 (Pins 18/19)
+  sensors.begin();
+  pinMode(UV_RELAY, OUTPUT);
+  
+  if (!SD.begin(SD_CS)) Serial.println("SD Error");
+
+  for(int i=0; i<4; i++) {
+    tcaselect(i);
+    display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+    display.clearDisplay();
+    display.display();
+  }
+}
+
+void loop() {
+  // 1. Read Sensor
+  // Inside void loop()
+int rawValue = analogRead(PH_PIN);
+float voltage = rawValue * (5.0 / 1023.0);
+int turbRaw = analogRead(TURB_PIN); // Reads from A1
+// Standard calibration formula (Adjustment might be needed)
+float phValue = 7.0 + ((2.5 - voltage) * 3.5);
+float turbVoltage = turbRaw * (5.0 / 1023.0);
+Serial.print("pH Raw Value: ");
+Serial.print(rawValue);
+Serial.print(" | Actual pH: ");
+Serial.println(phValue);
+  int phRaw = analogRead(PH_PIN);
+Serial.print("pH Raw Value: ");
+Serial.println(phRaw);
+delay(500);
+Serial.print(" | Turbidity Raw: ");
+  Serial.print(turbRaw);
+  Serial.print(" | Turbidity Voltage: ");
+  Serial.println(turbVoltage);
+
+  delay(1000);
+  Serial.begin(9600);
+  sensors.requestTemperatures();
+  currentTemp = sensors.getTempCByIndex(0);
+  float phVal = analogRead(PH_PIN) * (5.0 / 1023.0) * 3.5; 
+  float turbVolt = analogRead(TURB_PIN) * (5.0 / 1023.0);
+
+  // 2. Send Data to ESP32 Brain
+  Serial1.print(phVal); Serial1.print(",");
+  Serial1.print(turbVolt); Serial1.print(",");
+  Serial1.println(currentTemp);
+
+  // 3. Listen for AI Prediction
+  if(Serial1.available()) {
+    String res = Serial1.readStringUntil('\n');
+    waterIsDirty = (res.indexOf("DIRTY") >= 0);
+  }
+
+  // 4. Actuate UV
+  digitalWrite(UV_RELAY, waterIsDirty ? HIGH : LOW);
+
+  // 5. Update All 4 Screens
+  updateDisplay(0, "pH Level", phVal, "");
+  updateDisplay(1, "Turbidity", turbVolt, "V");
+  updateDisplay(2, "Temp", currentTemp, "C");
+  updateDisplay(3, "Status", 0, waterIsDirty ? "DIRTY-UV ON" : "CLEAN-UV OFF");
+
+  // 6. Log
+  File dataFile = SD.open("data.csv", FILE_WRITE);
+  if (dataFile) {
+    dataFile.print(phVal); dataFile.print(",");
+    dataFile.println(turbVolt);
+    dataFile.close();
+  }
+  delay(2000);
+}
+
+void updateDisplay(int ch, String label, float val, String unit) {
+  tcaselect(ch);
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(0,0);
+  display.println(label);
+  display.setTextSize(2);
+  if (ch == 3) display.println(unit); // For status screen
+  else {
+    display.print(val, 1);
+    display.print(unit);
+  }
+  display.display();
+}
